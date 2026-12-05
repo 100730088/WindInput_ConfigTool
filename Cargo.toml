@@ -1,0 +1,21 @@
+[package]
+name = "TomlSidecar-v03"
+version = "0.4.0"
+edition = "2021"
+
+[[bin]]
+name = "WindInput_ConfigTool"
+path = "src/main.rs"
+
+[dependencies]
+windui = { version = "0.39.1", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[patch.crates-io]
+windows-link = { path = "vendor/windows-link" }
+windows-sys = { path = "vendor/windows-sys" }

@@ -1,0 +1,48 @@
+# WindInput 默认配置 —— 含全部可配置项及说明
+
+version = "1.0"
+schema = 1
+
+[general]
+# 程序启动是否最小化到托盘
+minimize_to_tray = false
+# 开机自启
+auto_start = false
+# 界面语言：zh-CN / en-US
+language = "zh-CN"
+# 日志级别
+log_level = "info"
+
+[hotkey]
+# 显示/隐藏主窗口
+toggle = "Ctrl+Shift+Space"
+# 切换输入法
+switch_ime = "Ctrl+Space"
+
+[input]
+# 候选词数量
+candidates = 9
+# 是否启用云输入
+cloud = true
+# 模糊拼音
+fuzzy_pinyin = false
+# 自定义短语最大长度
+max_phrase_len = 32
+
+[appearance]
+# 主题：light / dark / system
+theme = "system"
+# 字体大小
+font_size = 14
+# 候选框透明度 0-100
+opacity = 100
+
+[[dictionaries]]
+name = "system"
+path = "dict/system.dict"
+enabled = true
+
+[[dictionaries]]
+name = "custom"
+path = "dict/custom.dict"
+enabled = true

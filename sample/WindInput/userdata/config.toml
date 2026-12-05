@@ -1,0 +1,8 @@
+# 用户配置 —— 只写需要覆盖的项
+
+[general]
+language = "en-US"
+log_level = "debug"
+
+[input]
+candidates = 5

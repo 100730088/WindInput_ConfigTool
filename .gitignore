@@ -1,0 +1,17 @@
+# Rust build output
+/target/
+/dist/
+/_toolchain/
+
+# Offline dependency cache (published in the source ZIP release asset)
+/vendor-crates/
+/.cargo/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local runtime output
+*.log
+Backup/
+selftest.log

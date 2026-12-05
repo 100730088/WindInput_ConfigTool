@@ -1,0 +1,13 @@
+* text=auto
+
+*.a   binary
+*.lib binary
+*.dll binary
+*.exe binary
+*.zip binary
+
+*.rs   text
+*.toml text
+*.md   text
+*.txt  text
+*.py   text
