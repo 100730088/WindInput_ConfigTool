@@ -1,0 +1,2 @@
+# WindInput_ConfigTool
+清风输入法Config.toml配置文件修改辅助工具
