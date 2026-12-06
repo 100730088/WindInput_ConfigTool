@@ -31,7 +31,7 @@ const TEXT_W: i32 = 520;
 const LINE_H_LEFT: i32 = 24;
 const LINE_H_RIGHT: i32 = 20;
 const APP_TITLE: &str = "WindInput用户配置工具";
-const APP_VERSION: &str = "v0.4";
+const APP_VERSION: &str = "v0.5";
 
 const C_KEY: Color = Color::hex(0x569CD6);
 const C_VAL: Color = Color::hex(0xCE9178);
@@ -304,6 +304,74 @@ fn cli_exe_path() -> Option<PathBuf> {
     None
 }
 
+/// 无参数启动时的兜底：枚举进程，找到正在运行的 wind_input.exe 并取回它的完整路径。
+/// 这样用户直接双击本工具时，不必再手动挑选输入法程序。
+/// 进程名比较不区分大小写（兼容 WindInput.exe / windinput.exe 等写法）；
+/// 打不开的进程（权限不足或已退出）静默跳过。
+fn running_exe_path() -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    const TARGETS: [&str; 2] = ["wind_input.exe", "windinput.exe"];
+    let mut hits: Vec<PathBuf> = Vec::new();
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut entry) != 0;
+        while ok {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if TARGETS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+                if !handle.is_null() {
+                    let mut buf = vec![0u16; 32768];
+                    let mut size = buf.len() as u32;
+                    if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) != 0 {
+                        let path = PathBuf::from(String::from_utf16_lossy(
+                            &buf[..size as usize],
+                        ));
+                        if path.is_file() {
+                            hits.push(path);
+                        }
+                    }
+                    CloseHandle(handle);
+                }
+            }
+            ok = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+    }
+
+    hits.sort_by_cached_key(|p| p.to_string_lossy().to_ascii_lowercase());
+    hits.dedup_by(|a, b| {
+        a.to_string_lossy().to_ascii_lowercase() == b.to_string_lossy().to_ascii_lowercase()
+    });
+    // 多个实例时优先选真正带配置目录的那个，否则取第一个。
+    hits.iter()
+        .find(|p| {
+            p.parent()
+                .map(|d| d.join("data").join("config.toml").is_file())
+                .unwrap_or(false)
+        })
+        .or_else(|| hits.first())
+        .cloned()
+}
+
 fn main() {
     // 隐藏自检：验证「加载 → 加入右列 → 保存 → 备份」完整链路。
     if env::args().any(|a| a == "--selftest") {
@@ -368,11 +436,17 @@ fn main() {
         split_left: signal(state.borrow().config.split_left),
     };
 
-    // 初始路径：命令行参数 > 内置默认。
+    // 初始路径：命令行参数 > 正在运行的 wind_input.exe > 内置默认。
+    let from_cli = cli_exe_path();
+    let from_proc = if from_cli.is_none() {
+        running_exe_path()
+    } else {
+        None
+    };
+    let from_running = from_proc.is_some();
     {
-        let from_cli = cli_exe_path();
         let exe_init = from_cli
-            .as_ref()
+            .or(from_proc)
             .map(|p| p.to_string_lossy().to_string())
             .or_else(|| {
                 let s = state.borrow();
@@ -414,7 +488,11 @@ fn main() {
         sync_rows(&state, ui);
     }
     {
-        let s = state.borrow();
+        let mut s = state.borrow_mut();
+        // 路径来自运行中的进程时，状态栏明确说明来源（load_files 已把状态重置为「就绪」）。
+        if from_running && !s.load_info.is_empty() {
+            s.message = "已自动定位到运行中的 wind_input.exe".to_string();
+        }
         ui.load_info.set(s.load_info.clone());
         ui.status.set(status_text(&s));
         ui.tree_header.set(tree_header_text(&s, ui.tree_scroll.get()));

@@ -119,20 +119,20 @@ def main():
     print(f"toolchain: {source}")
     print(f"cargo: {cargo}")
     print(f"gcc:   {gcc}")
-    offline = (ROOT / "vendor-crates").is_dir()
-    print("target: " + TARGET + (" (offline, vendored sources)" if offline else " (crates.io)"))
+    print("target: " + TARGET + " (offline, vendored sources)")
 
-    args = [str(cargo), "build", "--release", "--locked"]
-    if offline:
-        args.append("--offline")
-    args += [
-        "--target", TARGET,
-        "--manifest-path", str(ROOT / "Cargo.toml"),
-    ]
-    subprocess.run(args, env=env, cwd=ROOT, check=True)
+    subprocess.run(
+        [
+            str(cargo), "build", "--release", "--locked", "--offline",
+            "--target", TARGET, "--manifest-path", str(ROOT / "Cargo.toml"),
+        ],
+        env=env,
+        cwd=ROOT,
+        check=True,
+    )
 
     exe = ROOT / "target" / TARGET / "release" / "WindInput_ConfigTool.exe"
-    package_name = "WindInput_ConfigTool-0.4.0-portable"
+    package_name = "WindInput_ConfigTool-0.5.0-portable"
     stage = WORKSPACE / "dist" / package_name
     stage.mkdir(parents=True, exist_ok=True)
 

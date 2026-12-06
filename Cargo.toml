@@ -1,6 +1,6 @@
 [package]
 name = "TomlSidecar-v03"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [[bin]]
@@ -9,6 +9,12 @@ path = "src/main.rs"
 
 [dependencies]
 windui = { version = "0.39.1", default-features = false }
+# 仅用于无参数启动时枚举进程、取运行中 wind_input.exe 的完整路径。
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 lto = true
