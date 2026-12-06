@@ -17,6 +17,9 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [profile.release]
+# 体积优先：opt-level=z 相比默认 3 可省约 6%（约 130 KB），
+# UI 工具对峰值性能不敏感；配合 fat LTO + 单 codegen unit 一起生效。
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true

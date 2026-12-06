@@ -139,6 +139,21 @@ enum ActiveCol {
     Right,
 }
 
+/// 顶部三行路径输入框各自的角色：「…」按钮的行为按此区分。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    Exe,
+    Default,
+    User,
+}
+
+fn path_matches(cur: &Option<PathBuf>, text: &str) -> bool {
+    match cur {
+        Some(p) => p.to_string_lossy().as_ref() == text,
+        None => text.is_empty(),
+    }
+}
+
 /// 按实际渲染行高滚动若干行；lines>0 向下，lines<0 向上。
 fn scroll_by_lines(heights: &[i32], cur: i32, lines: i32) -> i32 {
     if heights.is_empty() {
@@ -196,6 +211,8 @@ struct RightRow {
     array_index: usize,
     key: String,
     value: Signal<String>,
+    /// 载入 / 上次保存时的值，用于判断就地改值后标题栏是否要显示未保存标记。
+    orig: String,
     inline: String,
     comment: String,
     line_text: String,
@@ -273,6 +290,10 @@ struct State {
     right_search_ver: u64,
     /// 右列当前处于就地编辑状态的行 id（usize::MAX = 无）。
     editing_id: usize,
+    /// 进入编辑时的原值：Esc 时把输入框已写入 signal 的内容还原回去。
+    edit_backup: Option<(usize, String)>,
+    /// 上次加载失败。避免每 80ms 重试读一个不存在的默认配置。
+    load_failed: bool,
     /// 键盘翻页/上下作用的目标列。
     active_col: ActiveCol,
     /// 重启输入法服务的异步结果接收端。
@@ -406,6 +427,8 @@ fn main() {
         left_search_ver: 0,
         right_search_ver: 0,
         editing_id: usize::MAX,
+        edit_backup: None,
+        load_failed: false,
         active_col: ActiveCol::Right,
         restart_rx: None,
     }));
@@ -531,17 +554,11 @@ fn main() {
         match ev.key {
             Key::Escape => {
                 let mut s = shortcut_state.borrow_mut();
-                if s.editing_id != usize::MAX {
-                    s.editing_id = usize::MAX;
-                    s.right_ver = s.right_ver.wrapping_add(1);
-                    s.message = "已退出编辑".to_string();
-                    true
-                } else {
-                    false
-                }
+                s.active_col = ActiveCol::Right;
+                cancel_edit(&mut s)
             }
             Key::PageUp | Key::PageDown | Key::Up | Key::Down => {
-                let mut s = shortcut_state.borrow_mut();
+                let s = shortcut_state.borrow();
                 let col = s.active_col;
                 let heights: Vec<i32> = match col {
                     ActiveCol::Tree => s.tree_all.iter().map(|r| r.h).collect(),
@@ -626,6 +643,7 @@ fn build_ui(state: &Shared, ui: UiSignals, theme: ThemeHandle) -> Element {
     let load_button = button_load(state.clone());
     let save_button = button_save(state.clone());
     let exe_row = path_row(
+        PathKind::Exe,
         "wind_input.exe路径",
         ui.exe_text,
         state.clone(),
@@ -670,7 +688,7 @@ fn build_ui(state: &Shared, ui: UiSignals, theme: ThemeHandle) -> Element {
     let left_col = Element::col()
         .spacing(4)
         .child(Element::label("默认配置（只读）— 点条目后点「修改」加入右列").font_weight(600))
-        .child(path_row("", ui.default_text, state.clone(), ui, Some(load_button)))
+        .child(path_row(PathKind::Default, "", ui.default_text, state.clone(), ui, Some(load_button)))
         .child(search_bar(
             ui.left_search,
             ui.left_nav,
@@ -695,7 +713,7 @@ fn build_ui(state: &Shared, ui: UiSignals, theme: ThemeHandle) -> Element {
     let right_col = Element::col()
         .spacing(4)
         .child(Element::label("用户配置（可编辑）— 修改值后点本行「保存」").font_weight(600))
-        .child(path_row("", ui.user_text, state.clone(), ui, Some(save_button)))
+        .child(path_row(PathKind::User, "", ui.user_text, state.clone(), ui, Some(save_button)))
         .child(search_bar(
             ui.right_search,
             ui.right_nav,
@@ -735,13 +753,14 @@ fn build_ui(state: &Shared, ui: UiSignals, theme: ThemeHandle) -> Element {
 }
 
 fn path_row(
+    kind: PathKind,
     label: &str,
     text: Signal<String>,
     state: Shared,
     ui: UiSignals,
     trailing: Option<Element>,
 ) -> Element {
-    let is_program = label == "wind_input.exe路径";
+    let is_program = kind == PathKind::Exe;
     let label_w = if is_program { 160 } else { 56 };
     let mut row = Element::row().spacing(6);
     if !label.is_empty() {
@@ -753,17 +772,25 @@ fn path_row(
             Element::button("…").small().on_click(move |ctx| {
                 let st = state.clone();
                 let u = ui;
-                // 程序路径预填 wind_input.exe，默认、用户配置仍保持空文件名。
-                let dlg = if is_program {
-                    PickDialog::new()
+                // 只有程序路径行会连带派生另外两条；配置路径行只改自己那一行。
+                let dlg = match kind {
+                    PathKind::Exe => PickDialog::new()
                         .title("选择程序")
-                        .file_name("wind_input.exe")
-                } else {
-                    PickDialog::new().title("选择文件")
+                        .file_name("wind_input.exe"),
+                    PathKind::Default => PickDialog::new()
+                        .title("选择默认配置")
+                        .file_name("config.toml"),
+                    PathKind::User => PickDialog::new()
+                        .title("选择用户配置")
+                        .file_name("config.toml"),
                 };
                 ctx.request_pick_file(dlg, move |picked| {
                     if let Some(path) = picked {
-                        set_path(&st, &path, u);
+                        if kind == PathKind::Exe {
+                            set_path(&st, &path, u);
+                        } else {
+                            set_single_path(&st, &path, u, kind);
+                        }
                     }
                 });
             }),
@@ -772,6 +799,28 @@ fn path_row(
         row = row.child(extra);
     }
     row
+}
+
+/// 丢弃已加载数据与编辑状态：路径变化、重新加载、加载失败前的统一清理。
+fn reset_loaded(s: &mut State) {
+    s.tree_all.clear();
+    s.left_all.clear();
+    s.right_all.clear();
+    s.default_entries.clear();
+    s.user_entries.clear();
+    s.load_info.clear();
+    s.editing_id = usize::MAX;
+    s.edit_backup = None;
+    s.dirty = false;
+    s.load_failed = false;
+    s.left_matches.clear();
+    s.right_matches.clear();
+    s.left_match_pos = 0;
+    s.right_match_pos = 0;
+    // 置 1 让 sync_rows 把三列清空，避免路径已换、旧行还挂在界面上。
+    s.tree_ver = 1;
+    s.left_ver = 1;
+    s.right_ver = 1;
 }
 
 fn set_path(state: &Shared, path: &Path, ui: UiSignals) {
@@ -783,11 +832,59 @@ fn set_path(state: &Shared, path: &Path, ui: UiSignals) {
     s.exe_path = Some(path.to_path_buf());
     s.default_path = Some(d);
     s.user_path = Some(u);
-    s.tree_all.clear();
-    s.left_all.clear();
-    s.right_all.clear();
-    s.default_entries.clear();
-    s.user_entries.clear();
+    reset_loaded(&mut s);
+}
+
+/// 只设置某一条配置路径（默认 / 用户），不派生、不覆盖其它行。
+fn set_single_path(state: &Shared, path: &Path, ui: UiSignals, kind: PathKind) {
+    let text = path.to_string_lossy().to_string();
+    let mut s = state.borrow_mut();
+    match kind {
+        PathKind::Default => {
+            ui.default_text.set(text);
+            s.default_path = Some(path.to_path_buf());
+        }
+        PathKind::User => {
+            ui.user_text.set(text);
+            s.user_path = Some(path.to_path_buf());
+        }
+        PathKind::Exe => unreachable!(),
+    }
+    reset_loaded(&mut s);
+}
+
+/// 进入某行的就地编辑：记住原值，Esc 时才能把输入框已写进 signal 的内容还原。
+fn begin_edit(s: &mut State, id: usize, is_key: bool) {
+    s.active_col = ActiveCol::Right;
+    if !is_key {
+        s.editing_id = usize::MAX;
+        s.edit_backup = None;
+        return;
+    }
+    if s.editing_id != id {
+        s.edit_backup = s
+            .right_all
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| (id, r.value.get()));
+        s.editing_id = id;
+    }
+}
+
+/// Esc：退出编辑并还原本次输入；返回是否确实处理了 Esc。
+fn cancel_edit(s: &mut State) -> bool {
+    if s.editing_id == usize::MAX {
+        return false;
+    }
+    if let Some((id, orig)) = s.edit_backup.take() {
+        if let Some(r) = s.right_all.iter().find(|r| r.id == id) {
+            r.value.set(orig);
+        }
+    }
+    s.editing_id = usize::MAX;
+    s.right_ver = 1;
+    s.message = "已退出编辑，本次输入已还原".to_string();
+    true
 }
 
 fn search_bar(
@@ -858,11 +955,21 @@ fn jump_match(state: &Shared, side: Side, delta: i32, ui: UiSignals) {
             };
             let p = (cur as i32 + delta).rem_euclid(n) as usize;
             let i = matches[p];
-            let (row_id, y) = match side {
-                Side::Left => (s.left_all[i].id, scroll_left_to(&s.left_all, i)),
-                Side::Right => (s.right_all[i].id, scroll_right_to(&s.right_all, i)),
+            // 增删行后 80ms 内 matches 可能还是旧索引，越界时宁可不跳也不能 panic。
+            let hit = match side {
+                Side::Left => s
+                    .left_all
+                    .get(i)
+                    .map(|r| (r.id, scroll_left_to(&s.left_all, i))),
+                Side::Right => s
+                    .right_all
+                    .get(i)
+                    .map(|r| (r.id, scroll_right_to(&s.right_all, i))),
             };
-            (row_id, p, matches.len(), y)
+            match hit {
+                Some((row_id, y)) => (row_id, p, matches.len(), y),
+                None => (0usize, 0usize, 0usize, 0i32),
+            }
         }
     };
     if len == 0 {
@@ -1319,10 +1426,7 @@ fn right_row_element(row: RightRow, ui: UiSignals, state: Shared) -> Element {
                         let mut s = esc_state.borrow_mut();
                         s.active_col = ActiveCol::Right;
                         if ev.key == Key::Escape && s.editing_id == id {
-                            s.editing_id = usize::MAX;
-                            s.right_ver = s.right_ver.wrapping_add(1);
-                            s.message = "已退出编辑".to_string();
-                            true
+                            cancel_edit(&mut s)
                         } else {
                             false
                         }
@@ -1384,8 +1488,7 @@ fn right_row_element(row: RightRow, ui: UiSignals, state: Shared) -> Element {
             ui.right_sel.set(id);
             {
                 let mut s = st_click.borrow_mut();
-                s.active_col = ActiveCol::Right;
-                s.editing_id = if is_key { id } else { usize::MAX };
+                begin_edit(&mut s, id, is_key);
             }
             trig_click.update(|n| *n += 1);
             locate_left_from_right(&st_click, id, &p, ui);
@@ -1409,6 +1512,7 @@ fn delete_right_entry(state: &Shared, id: usize) {
     s.right_all.retain(|r| r.id != id);
     if s.editing_id == id {
         s.editing_id = usize::MAX;
+        s.edit_backup = None;
     }
     s.dirty = true;
     s.right_ver = 1;
@@ -1437,7 +1541,7 @@ fn add_to_right(state: &Shared, entry: &Entry) {
         id
     };
 
-    let mut at = s.right_all.len();
+    let mut at;
     let sec = s.right_all.iter().position(|r| {
         matches!(r.kind, Kind::Section | Kind::ArraySection)
             && r.section == entry.section
@@ -1469,11 +1573,14 @@ fn add_to_right(state: &Shared, entry: &Entry) {
             array_index: entry.array_index,
             key: String::new(),
             value: signal(String::new()),
+            orig: String::new(),
             inline: String::new(),
             comment: String::new(),
             line_text,
             h: ROW_H,
         });
+        // 新段头已追加到末尾，键必须插在它后面（否则界面上键会出现在段头之前）。
+        at = s.right_all.len();
     }
 
     // 只复制键本身：默认配置里的说明注释属于只读参照，不写进用户配置。
@@ -1488,6 +1595,7 @@ fn add_to_right(state: &Shared, entry: &Entry) {
             array_index: entry.array_index,
             key: entry.key.clone(),
             value: signal(entry.value.clone()),
+            orig: entry.value.clone(),
             inline: entry.inline.clone(),
             comment: String::new(),
             line_text: format!("{} = {}", entry.key, entry.value),
@@ -1502,42 +1610,60 @@ fn add_to_right(state: &Shared, entry: &Entry) {
 // ---------- 轮询同步 ----------
 
 fn poll_tick(state: &Shared, ui: UiSignals) {
-
     {
         let mut s = state.borrow_mut();
-        let mut changed = false;
+        let mut config_changed = false;
         let exe = ui.exe_text.get();
-        if s.exe_path.as_ref().map(|p| p.to_string_lossy().to_string()) != Some(exe.clone())
-            && !exe.is_empty()
-        {
-            s.exe_path = Some(PathBuf::from(&exe));
-            changed = true;
+        if !path_matches(&s.exe_path, &exe) {
+            s.exe_path = if exe.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(&exe))
+            };
+            // 手动输入了程序路径：指向真实文件时，与「…」选择一样自动派生两份配置。
+            if let Some(p) = s.exe_path.clone().filter(|p| p.is_file()) {
+                let (d, u) = derive_paths(&p);
+                let ds = d.to_string_lossy().to_string();
+                let us = u.to_string_lossy().to_string();
+                if ui.default_text.get() != ds || ui.user_text.get() != us {
+                    ui.default_text.set(ds);
+                    ui.user_text.set(us);
+                    s.default_path = Some(d);
+                    s.user_path = Some(u);
+                    config_changed = true;
+                }
+            }
         }
         let d = ui.default_text.get();
-        if s.default_path.as_ref().map(|p| p.to_string_lossy().to_string()) != Some(d.clone())
-            && !d.is_empty()
-        {
-            s.default_path = Some(PathBuf::from(&d));
-            changed = true;
+        if !path_matches(&s.default_path, &d) {
+            s.default_path = if d.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(&d))
+            };
+            config_changed = true;
         }
         let u = ui.user_text.get();
-        if s.user_path.as_ref().map(|p| p.to_string_lossy().to_string()) != Some(u.clone())
-            && !u.is_empty()
-        {
-            s.user_path = Some(PathBuf::from(&u));
-            changed = true;
+        if !path_matches(&s.user_path, &u) {
+            s.user_path = if u.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(&u))
+            };
+            config_changed = true;
         }
-        if changed {
-            s.left_all.clear();
-            s.right_all.clear();
-            s.default_entries.clear();
-            s.user_entries.clear();
+        // 只有配置来源真的变了才丢弃已加载数据；单独改程序路径不触发重新读盘。
+        if config_changed {
+            reset_loaded(&mut s);
         }
     }
 
     let need_load = {
         let s = state.borrow();
-        s.left_all.is_empty() && s.default_entries.is_empty() && s.default_path.is_some()
+        s.left_all.is_empty()
+            && s.default_entries.is_empty()
+            && s.default_path.is_some()
+            && !s.load_failed
     };
     if need_load {
         load_files(state);
@@ -1557,6 +1683,18 @@ fn poll_tick(state: &Shared, ui: UiSignals) {
         if let Some(msg) = s.restart_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             s.message = msg;
             s.restart_rx = None;
+        }
+    }
+
+    // 就地改值也要显示未保存标记：与载入/上次保存时的值逐一比较。
+    {
+        let mut s = state.borrow_mut();
+        if !s.dirty
+            && s.right_all
+                .iter()
+                .any(|r| r.kind == Kind::Key && r.value.get() != r.orig)
+        {
+            s.dirty = true;
         }
     }
 
@@ -1728,7 +1866,10 @@ fn load_files(state: &Shared) {
     let default_text = match fs::read_to_string(&default_path) {
         Ok(v) => v,
         Err(e) => {
-            state.borrow_mut().message = format!("读取默认配置失败：{}", e);
+            let mut s = state.borrow_mut();
+            s.load_failed = true;
+            s.load_info.clear();
+            s.message = format!("读取默认配置失败：{}", e);
             return;
         }
     };
@@ -1756,7 +1897,9 @@ fn load_files(state: &Shared) {
     s.left_ver = 1;
     s.right_ver = 1;
     s.editing_id = usize::MAX;
+    s.edit_backup = None;
     s.dirty = false;
+    s.load_failed = false;
     // 统计文字只在标题栏显示；状态栏留给操作反馈。
     s.load_info = format!(
         "已加载默认配置（{} 条），用户覆盖 {} 条",
@@ -1797,6 +1940,7 @@ fn right_row_from(e: &Entry, next_id: &mut usize) -> RightRow {
         array_index: e.array_index,
         key: e.key.clone(),
         value: signal(e.value.clone()),
+        orig: e.value.clone(),
         inline: e.inline.clone(),
         comment: comment.clone(),
         line_text: e.display(),
@@ -1806,11 +1950,7 @@ fn right_row_from(e: &Entry, next_id: &mut usize) -> RightRow {
 
 fn button_load(state: Shared) -> Element {
     Element::button("重新加载").small().on_click(move |_| {
-        let mut s = state.borrow_mut();
-        s.left_all.clear();
-        s.right_all.clear();
-        s.default_entries.clear();
-        s.user_entries.clear();
+        reset_loaded(&mut state.borrow_mut());
     })
 }
 
@@ -1991,6 +2131,10 @@ fn save_user_and_backup(state: &Shared) {
         }
     }
     s.left_ver = 1;
+    // 保存后刷新「原值」基准，否则标题栏会一直显示未保存标记。
+    for row in s.right_all.iter_mut() {
+        row.orig = row.value.get();
+    }
     s.dirty = false;
     s.message = match backup_result {
         Ok(_) => format!(
@@ -2063,6 +2207,8 @@ fn run_selftest() {
         left_search_ver: 0,
         right_search_ver: 0,
         editing_id: usize::MAX,
+        edit_backup: None,
+        load_failed: false,
         active_col: ActiveCol::Right,
         restart_rx: None,
     }));

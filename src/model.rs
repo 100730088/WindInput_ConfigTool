@@ -1,7 +1,5 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // ---------- TOML 条目模型（保留注释） ----------
 
@@ -376,55 +374,6 @@ fn escape_basic(s: &str) -> String {
     out
 }
 
-/// 读取配置里的字符串值，与 `escape_basic` 成对使用。
-/// 旧版本直接 `trim_matches('"')` 不做反转义，导致 Windows 路径每保存一次
-/// 反斜杠就翻倍；这里统一按 TOML 基本字符串/字面字符串解码。
-fn decode_config_string(value: &str) -> String {
-    let t = value.trim();
-    if t.len() >= 2 {
-        let bytes = t.as_bytes();
-        if bytes[0] == b'"' && bytes[t.len() - 1] == b'"' {
-            return unescape_basic(&t[1..t.len() - 1]);
-        }
-        if bytes[0] == b'\'' && bytes[t.len() - 1] == b'\'' {
-            return t[1..t.len() - 1].to_string();
-        }
-    }
-    t.to_string()
-}
-
-/// 分隔条比例只接受 0.1..=0.9，避免列宽被拖到看不见。
-fn clamp_split(value: f32, fallback: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0.1, 0.9)
-    } else {
-        fallback
-    }
-}
-
-/// 修复历史上被反复转义的 Windows 路径：把连续反斜杠压成一个。
-/// UNC 前缀 `\\server\share` 保留开头两个反斜杠。
-fn normalize_windows_path(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut prev_sep = false;
-    for c in s.chars() {
-        if c == '\\' {
-            if prev_sep {
-                continue;
-            }
-            out.push(c);
-            prev_sep = true;
-        } else {
-            out.push(c);
-            prev_sep = false;
-        }
-    }
-    if s.starts_with("\\\\") && !out.starts_with("\\\\") {
-        out.insert(0, '\\');
-    }
-    out
-}
-
 /// 值的规范化比较：统一空白、去掉字符串外层引号差异、布尔小写。
 pub fn canonical_value(value: &str) -> String {
     let t = value.trim();
@@ -450,18 +399,6 @@ pub fn canonical_value(value: &str) -> String {
 pub struct Mark {
     pub overridden: bool,
     pub changed: bool,
-}
-
-impl Mark {
-    /// 两者都标：存在标「覆」，值不同再标「改」，可同时出现。
-    pub fn label(&self) -> &'static str {
-        match (self.overridden, self.changed) {
-            (false, false) => "",
-            (true, false) => "[覆]",
-            (true, true) => "[覆][改]",
-            (false, true) => "[改]",
-        }
-    }
 }
 
 /// 计算默认条目对应的标记：用户在右列存在该键路径 → 已覆盖；值不同 → 已改。
@@ -665,98 +602,7 @@ impl Default for AppConfig {
     }
 }
 
-impl AppConfig {
-    pub fn load(path: &Path) -> Self {
-        let mut cfg = AppConfig::default();
-        let text = match fs::read_to_string(path) {
-            Ok(v) => v,
-            Err(_) => return cfg,
-        };
-        let entries = parse(&text);
-        for e in entries {
-            if e.kind != Kind::Key {
-                continue;
-            }
-            let v = canonical_value(&e.value);
-            let raw = decode_config_string(&e.value);
-            match (e.section.as_str(), e.key.as_str()) {
-                ("paths", "exe") => cfg.exe_path = normalize_windows_path(&raw),
-                ("paths", "default_config") => cfg.default_path = normalize_windows_path(&raw),
-                ("paths", "user_config") => cfg.user_path = normalize_windows_path(&raw),
-                ("window", "width") => {
-                    if let Ok(n) = v.parse() {
-                        cfg.window_w = n;
-                    }
-                }
-                ("window", "height") => {
-                    if let Ok(n) = v.parse() {
-                        cfg.window_h = n;
-                    }
-                }
-                ("ui", "dark") => cfg.dark = v == "b:true",
-                ("window", "split_tree") => {
-                    if let Ok(n) = v.parse() {
-                        cfg.split_tree = clamp_split(n, cfg.split_tree);
-                    }
-                }
-                ("window", "split_left") => {
-                    if let Ok(n) = v.parse() {
-                        cfg.split_left = clamp_split(n, cfg.split_left);
-                    }
-                }
-                _ => {}
-            }
-        }
-        cfg
-    }
-
-    pub fn serialize(&self) -> String {
-        let q = |s: &str| format!("\"{}\"", escape_basic(s));
-        format!(
-            "# WindInput用户配置工具 便携配置\n\
-             [paths]\n\
-             exe = {}\n\
-             default_config = {}\n\
-             user_config = {}\n\
-             \n\
-             [window]\n\
-             width = {}\n\
-             height = {}\n\
-             split_tree = {:.3}\n\
-             split_left = {:.3}\n\
-             \n\
-             [ui]\n\
-             dark = {}\n",
-            q(&self.exe_path),
-            q(&self.default_path),
-            q(&self.user_path),
-            self.window_w,
-            self.window_h,
-            clamp_split(self.split_tree, 0.20),
-            clamp_split(self.split_left, 0.56),
-            self.dark,
-        )
-    }
-}
-
 /// 备份文件名：config_Back_YYYYMMDD_HHMMSS.toml
-pub fn backup_name() -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = now.as_secs();
-    let days = (secs / 86400) as i64;
-    let rem = secs % 86400;
-    let (y, m, d) = civil_from_days(days);
-    let hh = rem / 3600;
-    let mm = (rem % 3600) / 60;
-    let ss = rem % 60;
-    format!(
-        "config_Back_{:04}{:02}{:02}_{:02}{:02}{:02}.toml",
-        y, m, d, hh, mm, ss
-    )
-}
-
 #[repr(C)]
 #[derive(Default)]
 struct WinSystemTime {
@@ -777,35 +623,14 @@ extern "system" {
 
 /// 本地时间（通过 Win32 GetLocalTime，kernel32 由 MinGW 自带导入库提供）。
 pub fn backup_name_local() -> String {
-    #[cfg(windows)]
-    {
-        let mut st = WinSystemTime::default();
-        unsafe {
-            GetLocalTime(&mut st as *mut WinSystemTime);
-        }
-        return format!(
-            "config_Back_{:04}{:02}{:02}_{:02}{:02}{:02}.toml",
-            st.w_year, st.w_month, st.w_day, st.w_hour, st.w_minute, st.w_second
-        );
+    let mut st = WinSystemTime::default();
+    unsafe {
+        GetLocalTime(&mut st as *mut WinSystemTime);
     }
-    #[cfg(not(windows))]
-    {
-        backup_name()
-    }
-}
-
-/// Howard Hinnant 的 civil_from_days 算法（UTC）。
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (y + if m <= 2 { 1 } else { 0 }, m, d)
+    format!(
+        "config_Back_{:04}{:02}{:02}_{:02}{:02}{:02}.toml",
+        st.w_year, st.w_month, st.w_day, st.w_hour, st.w_minute, st.w_second
+    )
 }
 
 // ---------- 单元测试 ----------
@@ -860,8 +685,6 @@ port = 8080\n";
         assert_eq!(m["server.host"], Mark { overridden: true, changed: true });
         assert_eq!(m["server.port"], Mark { overridden: true, changed: false });
         assert_eq!(m["logging.level"], Mark::default());
-        assert_eq!(m["server.host"].label(), "[覆][改]");
-        assert_eq!(m["server.port"].label(), "[覆]");
     }
 
     #[test]
@@ -958,52 +781,5 @@ port = 8080\n";
         let (d, u) = derive_paths(exe);
         assert_eq!(d, Path::new("X:/Program/WindInput/data/config.toml"));
         assert_eq!(u, Path::new("X:/Program/WindInput/userdata/config.toml"));
-    }
-
-    #[test]
-    fn backup_name_format() {
-        let name = backup_name();
-        assert!(name.starts_with("config_Back_"));
-        assert!(name.ends_with(".toml"));
-        assert_eq!(name.len(), "config_Back_YYYYMMDD_HHMMSS.toml".len());
-    }
-
-    #[test]
-    fn config_roundtrip_keeps_windows_path() {
-        let cfg = AppConfig {
-            exe_path: r"X:\Program\WindInput\wind_input.exe".to_string(),
-            default_path: r"X:\Program\WindInput\data\config.toml".to_string(),
-            user_path: r"X:\Program\WindInput\userdata\config.toml".to_string(),
-            ..AppConfig::default()
-        };
-        let path = std::env::temp_dir().join(format!(
-            "windinput-config-test-{}-{}.toml",
-            std::process::id(),
-            cfg.exe_path.len()
-        ));
-        std::fs::write(&path, cfg.serialize()).unwrap();
-        let loaded = AppConfig::load(&path);
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(loaded.exe_path, cfg.exe_path);
-        assert_eq!(loaded.default_path, cfg.default_path);
-        assert_eq!(loaded.user_path, cfg.user_path);
-    }
-
-    #[test]
-    fn config_load_repairs_doubled_backslashes() {
-        let text = concat!(
-            "[paths]\n",
-            "exe = \"X:\\\\\\\\\\\\\\\\Program\\\\\\\\\\\\\\WindInput\\\\\\\\\\\\\\wind_input.exe\"\n",
-            "default_config = \"\\\\\\\\server\\\\\\\\share\\\\\\\\data\\\\\\\\config.toml\"\n",
-        );
-        let path = std::env::temp_dir().join(format!(
-            "windinput-config-repair-{}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, text).unwrap();
-        let cfg = AppConfig::load(&path);
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(cfg.exe_path, r"X:\Program\WindInput\wind_input.exe");
-        assert_eq!(cfg.default_path, r"\\server\share\data\config.toml");
     }
 }
