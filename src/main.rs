@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use windui::prelude::*;
@@ -31,7 +32,61 @@ const TEXT_W: i32 = 520;
 const LINE_H_LEFT: i32 = 24;
 const LINE_H_RIGHT: i32 = 20;
 const APP_TITLE: &str = "WindInput用户配置工具";
-const APP_VERSION: &str = "v0.5";
+const APP_VERSION: &str = "v0.5.1";
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon.png");
+static APP_ICON_BASE: OnceLock<WindowIcon> = OnceLock::new();
+
+/// 从压缩 PNG 解码出 256px 基图，再按平台要求的物理像素重采样。
+/// 这样标题栏、任务栏与 Alt-Tab 各自拿到清晰的一档，不依赖系统缩放。
+fn app_icon_at(px: u32) -> WindowIcon {
+    let base = APP_ICON_BASE.get_or_init(|| {
+        let img = Image::from_png_bytes(APP_ICON_PNG).expect("内置齿轮图标 PNG 解码失败");
+        WindowIcon::from_image(&img).expect("内置齿轮图标转换失败")
+    });
+    let size = px.max(1);
+    if size == base.width() {
+        return base.clone();
+    }
+
+    let bw = base.width() as usize;
+    let bh = base.height() as usize;
+    let src = base.rgba();
+    let mut out = Vec::with_capacity(size as usize * size as usize * 4);
+    for y in 0..size as usize {
+        let y0 = y * bh / size as usize;
+        let y1 = ((y + 1) * bh + size as usize - 1) / size as usize;
+        for x in 0..size as usize {
+            let x0 = x * bw / size as usize;
+            let x1 = ((x + 1) * bw + size as usize - 1) / size as usize;
+            let count = ((x1 - x0) * (y1 - y0)) as u32;
+            let mut a_sum = 0u32;
+            let mut r_sum = 0u32;
+            let mut g_sum = 0u32;
+            let mut b_sum = 0u32;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = (sy * bw + sx) * 4;
+                    let a = src[i + 3] as u32;
+                    a_sum += a;
+                    r_sum += src[i] as u32 * a;
+                    g_sum += src[i + 1] as u32 * a;
+                    b_sum += src[i + 2] as u32 * a;
+                }
+            }
+            if a_sum == 0 {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                out.extend_from_slice(&[
+                    (r_sum / a_sum) as u8,
+                    (g_sum / a_sum) as u8,
+                    (b_sum / a_sum) as u8,
+                    (a_sum / count) as u8,
+                ]);
+            }
+        }
+    }
+    WindowIcon::from_rgba(size, size, out).expect("重采样后的图标尺寸有效")
+}
 
 const C_KEY: Color = Color::hex(0x569CD6);
 const C_VAL: Color = Color::hex(0xCE9178);
@@ -527,6 +582,7 @@ fn main() {
         state.borrow().config.window_h,
     )
     .theme(initial_theme)
+    .icon(IconSource::sized(app_icon_at))
     .frameless()
     .window_corner(WindowCorner::Round)
     .window_outline(WindowOutline::Theme)

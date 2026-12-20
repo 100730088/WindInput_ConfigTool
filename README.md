@@ -4,7 +4,7 @@
 
 程序为单文件 `WindInput_ConfigTool.exe`，解压即用：不安装、不写注册表、不生成配置文件、不联网。
 
-- 当前版本：**v0.5.0**
+- 当前版本：**v0.5.1**
 - 源码仓库：<https://github.com/100730088/WindInput_ConfigTool>
 - 发布下载：<https://github.com/100730088/WindInput_ConfigTool/releases>
 - 界面库：[windui 0.39.1](https://github.com/huanfeng/wind-ui-rust)（自绘，无 Electron / WebView）
@@ -81,7 +81,7 @@ Backup\config_Back_YYYYMMDD_HHMMSS.toml
 
 ### 方式一：直接使用便携包
 
-1. 解压 `dist\WindInput_ConfigTool-0.5.0-portable.zip` 到任意目录。
+1. 解压 `dist\WindInput_ConfigTool-0.5.1-portable.zip` 到任意目录。
 2. 双击 `WindInput_ConfigTool.exe`。若 WindInput 正在运行，程序会自己找到
    `wind_input.exe` 的位置并直接加载配置，状态栏提示“已自动定位到运行中的
    wind_input.exe”；没找到时再点顶部 `wind_input.exe路径` 行右侧的 `…` 手动选择。
@@ -161,9 +161,9 @@ D:\WorkBuddy\2026-12-01-10-55-23\
 │  └─ sample\WindInput\         示例配置
 ├─ _toolchain\                  本项目独有：cargo 与依赖缓存
 └─ dist\                        交付物
-   ├─ WindInput_ConfigTool-0.5.0-portable.zip
-   ├─ WindInput_ConfigTool-0.5.0-portable\   解压后的程序目录
-   └─ TomlSidecar-v03-src-0.5.0.zip          自包含源码包
+   ├─ WindInput_ConfigTool-0.5.1-portable.zip
+   ├─ WindInput_ConfigTool-0.5.1-portable\   解压后的程序目录
+   └─ TomlSidecar-v03-src-0.5.1.zip          自包含源码包
 ```
 
 > `vendor-crates\`、`vendor\`、`stubs\`、`Cargo.lock` 是离线构建的必要文件，不能删除。
@@ -198,7 +198,7 @@ python build-portable.py
 
 ```text
 target\x86_64-pc-windows-gnu\release\WindInput_ConfigTool.exe
-dist\WindInput_ConfigTool-0.5.0-portable.zip
+dist\WindInput_ConfigTool-0.5.1-portable.zip
 ```
 
 ### 手动构建
@@ -216,8 +216,8 @@ cargo build --release --locked --offline --target x86_64-pc-windows-gnu
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
-| `dist\WindInput_ConfigTool-0.5.0-portable.zip` | 约 1.0 MB | 便携程序包，解压即用 |
-| `dist\TomlSidecar-v03-src-0.5.0.zip` | 约 55 MB | 自包含源码包，含全部依赖，可离线编译 |
+| `dist\WindInput_ConfigTool-0.5.1-portable.zip` | 约 1.0 MB | 便携程序包，解压即用 |
+| `dist\TomlSidecar-v03-src-0.5.1.zip` | 约 55 MB | 自包含源码包，含全部依赖，可离线编译 |
 
 ---
 

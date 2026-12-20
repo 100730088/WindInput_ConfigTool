@@ -132,7 +132,7 @@ def main():
     )
 
     exe = ROOT / "target" / TARGET / "release" / "WindInput_ConfigTool.exe"
-    package_name = "WindInput_ConfigTool-0.5.0-portable"
+    package_name = "WindInput_ConfigTool-0.5.1-portable"
     stage = WORKSPACE / "dist" / package_name
     stage.mkdir(parents=True, exist_ok=True)
 

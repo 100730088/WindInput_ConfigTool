@@ -32,7 +32,7 @@
 4. 产物在源码目录的上一级：
 
    ```
-   dist\WindInput_ConfigTool-0.5.0-portable.zip
+   dist\WindInput_ConfigTool-0.5.1-portable.zip
    ```
 
 ## 三、准备工具链
