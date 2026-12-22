@@ -752,7 +752,7 @@ port = 8080\n";
         assert_eq!(en.value, "[\"a\", \"b\"]");
         assert!(!entries
             .iter()
-            .any(|e| e.kind == Kind::Comment && e.leading.first().map_or(false, |s| s.contains("\"0\""))));
+            .any(|e| e.kind == Kind::Comment && e.leading.first().is_some_and(|s| s.contains("\"0\""))));
     }
 
     #[test]

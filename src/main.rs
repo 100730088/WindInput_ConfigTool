@@ -54,10 +54,10 @@ fn app_icon_at(px: u32) -> WindowIcon {
     let mut out = Vec::with_capacity(size as usize * size as usize * 4);
     for y in 0..size as usize {
         let y0 = y * bh / size as usize;
-        let y1 = ((y + 1) * bh + size as usize - 1) / size as usize;
+        let y1 = ((y + 1) * bh).div_ceil(size as usize);
         for x in 0..size as usize {
             let x0 = x * bw / size as usize;
-            let x1 = ((x + 1) * bw + size as usize - 1) / size as usize;
+            let x1 = ((x + 1) * bw).div_ceil(size as usize);
             let count = ((x1 - x0) * (y1 - y0)) as u32;
             let mut a_sum = 0u32;
             let mut r_sum = 0u32;
@@ -73,15 +73,15 @@ fn app_icon_at(px: u32) -> WindowIcon {
                     b_sum += src[i + 2] as u32 * a;
                 }
             }
-            if a_sum == 0 {
-                out.extend_from_slice(&[0, 0, 0, 0]);
+            if let (Some(r), Some(g), Some(b), Some(a)) = (
+                r_sum.checked_div(a_sum),
+                g_sum.checked_div(a_sum),
+                b_sum.checked_div(a_sum),
+                a_sum.checked_div(count),
+            ) {
+                out.extend_from_slice(&[r as u8, g as u8, b as u8, a as u8]);
             } else {
-                out.extend_from_slice(&[
-                    (r_sum / a_sum) as u8,
-                    (g_sum / a_sum) as u8,
-                    (b_sum / a_sum) as u8,
-                    (a_sum / count) as u8,
-                ]);
+                out.extend_from_slice(&[0, 0, 0, 0]);
             }
         }
     }
@@ -2060,8 +2060,7 @@ fn restart_ime_service(state: &Shared, ui: UiSignals) {
                 let last = String::from_utf8_lossy(&out.stdout)
                     .lines()
                     .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .last()
+                    .rfind(|l| !l.is_empty())
                     .unwrap_or("")
                     .to_string();
                 if last.is_empty() {
